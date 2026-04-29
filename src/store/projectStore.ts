@@ -38,6 +38,7 @@ interface Project {
   id: string;
   name: string;
   description?: string;
+  workingDirectory?: string;
   createdAt: number;
   updatedAt: number;
   chatStores: { [chatId: string]: VanillaChatStore }; // Multiple chat stores for this project
@@ -201,6 +202,61 @@ const isEmptyProject = (project: Project): boolean => {
   }
 };
 
+const PROJECT_SETTINGS_STORAGE_KEY = 'eigent.projectSettings';
+
+type StoredProjectSettings = {
+  [projectId: string]: {
+    workingDirectory?: string;
+  };
+};
+
+const readStoredProjectSettings = (): StoredProjectSettings => {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(PROJECT_SETTINGS_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (error) {
+    console.warn('[store] Failed to read project settings:', error);
+    return {};
+  }
+};
+
+const writeStoredProjectSettings = (settings: StoredProjectSettings) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      PROJECT_SETTINGS_STORAGE_KEY,
+      JSON.stringify(settings)
+    );
+  } catch (error) {
+    console.warn('[store] Failed to persist project settings:', error);
+  }
+};
+
+const getStoredWorkingDirectory = (projectId: string): string | undefined =>
+  readStoredProjectSettings()[projectId]?.workingDirectory;
+
+const persistWorkingDirectory = (
+  projectId: string,
+  workingDirectory?: string
+) => {
+  const settings = readStoredProjectSettings();
+
+  if (workingDirectory) {
+    settings[projectId] = {
+      ...settings[projectId],
+      workingDirectory,
+    };
+  } else if (settings[projectId]) {
+    delete settings[projectId].workingDirectory;
+    if (Object.keys(settings[projectId]).length === 0) {
+      delete settings[projectId];
+    }
+  }
+
+  writeStoredProjectSettings(settings);
+};
+
 const projectStore = create<ProjectStore>()((set, get) => ({
   activeProjectId: null,
   projects: {},
@@ -237,6 +293,9 @@ const projectStore = create<ProjectStore>()((set, get) => ({
               ...existingEmptyProject,
               name,
               description,
+              workingDirectory:
+                existingEmptyProject.workingDirectory ||
+                getStoredWorkingDirectory(existingEmptyProject.id),
               metadata: {
                 ...existingEmptyProject.metadata,
                 historyId: historyId,
@@ -267,6 +326,7 @@ const projectStore = create<ProjectStore>()((set, get) => ({
       id: targetProjectId,
       name,
       description,
+      workingDirectory: getStoredWorkingDirectory(targetProjectId),
       createdAt: now,
       updatedAt: now,
       chatStores: {
@@ -511,6 +571,10 @@ const projectStore = create<ProjectStore>()((set, get) => ({
     projectId: string,
     updates: Partial<Omit<Project, 'id' | 'createdAt'>>
   ) => {
+    if ('workingDirectory' in updates) {
+      persistWorkingDirectory(projectId, updates.workingDirectory);
+    }
+
     set((state) => ({
       projects: {
         ...state.projects,
@@ -1054,6 +1118,10 @@ const projectStore = create<ProjectStore>()((set, get) => ({
       Object.keys(project.chatStores).forEach((chatId) => {
         project.chatStoreTimestamps[chatId] = project.createdAt;
       });
+    }
+
+    if (project && !project.workingDirectory) {
+      project.workingDirectory = getStoredWorkingDirectory(projectId);
     }
 
     return project;

@@ -27,6 +27,8 @@ import {
   Download,
   FileText,
   Folder as FolderIcon,
+  FolderOpen,
+  RotateCcw,
   Search,
   SquareTerminal,
 } from 'lucide-react';
@@ -276,6 +278,13 @@ export default function Folder({ data: _data }: { data?: Agent }) {
     },
   ]);
   const hasFetchedRemote = useRef(false);
+  const activeProjectId = projectStore.activeProjectId;
+  const activeProject = activeProjectId
+    ? projectStore.getProjectById(activeProjectId)
+    : null;
+  const workingDirectory = activeProject?.workingDirectory;
+  const activeTaskAssigning =
+    chatStore?.tasks[chatStore?.activeTaskId as string]?.taskAssigning;
 
   const selectedFileChange = (file: FileInfo, isShowSourceCode?: boolean) => {
     if (file.type === 'zip') {
@@ -414,13 +423,14 @@ export default function Folder({ data: _data }: { data?: Agent }) {
   }, [chatStore?.activeTaskId]);
 
   useEffect(() => {
-    if (!chatStore) return;
+    if (!chatStore || !activeProjectId) return;
     const setFileList = async () => {
       let res = null;
       res = await window.ipcRenderer.invoke(
         'get-project-file-list',
         authStore.email,
-        projectStore.activeProjectId as string
+        activeProjectId as string,
+        workingDirectory
       );
       let tree: any = null;
       if (
@@ -432,7 +442,7 @@ export default function Folder({ data: _data }: { data?: Agent }) {
         if (!hasFetchedRemote.current) {
           //TODO(file): rename endpoint to use project_id
           res = await proxyFetchGet('/api/v1/chat/files', {
-            task_id: projectStore.activeProjectId as string,
+            task_id: activeProjectId as string,
           });
           hasFetchedRemote.current = true;
         }
@@ -474,7 +484,7 @@ export default function Folder({ data: _data }: { data?: Agent }) {
     };
     setFileList();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatStore?.tasks[chatStore?.activeTaskId as string]?.taskAssigning]);
+  }, [activeTaskAssigning, activeProjectId, workingDirectory]);
 
   const selectedFilePath =
     chatStore?.tasks[chatStore?.activeTaskId as string]?.selectedFile?.path;
@@ -500,16 +510,13 @@ export default function Folder({ data: _data }: { data?: Agent }) {
     return <div>Loading...</div>;
   }
 
-  const handleBack = () => {
-    chatStore.setActiveWorkspace(chatStore.activeTaskId as string, 'workflow');
-  };
-
   const handleOpenInIDE = async (ide: 'vscode' | 'cursor' | 'system') => {
     try {
-      if (!authStore.email || !projectStore.activeProjectId) return;
+      if (!authStore.email || !activeProjectId) return;
       const folderPath = await window.electronAPI.getProjectFolderPath(
         authStore.email,
-        projectStore.activeProjectId
+        activeProjectId,
+        workingDirectory
       );
       const result = await window.electronAPI.openInIDE(folderPath, ide);
       if (!result.success) {
@@ -521,6 +528,62 @@ export default function Folder({ data: _data }: { data?: Agent }) {
       console.error('Failed to open in IDE:', error);
       toast.error(t('chat.failed-to-open-folder'));
     }
+  };
+
+  const clearFileSelection = () => {
+    setSelectedFile(null);
+    setFileTree({ name: 'root', path: '', children: [], isFolder: true });
+    setFileGroups([{ folder: 'Reports', files: [] }]);
+    setExpandedFolders(new Set());
+  };
+
+  const handleChooseProjectFolder = async () => {
+    try {
+      if (!activeProjectId || !window.electronAPI?.selectProjectFolder) return;
+      const result = await window.electronAPI.selectProjectFolder();
+
+      if (!result.success) {
+        if (!result.canceled) {
+          toast.error(
+            result.error ||
+              t('chat.failed-to-choose-project-folder', {
+                defaultValue: 'Failed to choose project folder',
+              })
+          );
+        }
+        return;
+      }
+
+      projectStore.updateProject(activeProjectId, {
+        workingDirectory: result.path,
+      });
+      clearFileSelection();
+      toast.success(
+        t('chat.project-folder-updated', {
+          defaultValue: 'Project folder updated',
+        })
+      );
+    } catch (error) {
+      console.error('Failed to choose project folder:', error);
+      toast.error(
+        t('chat.failed-to-choose-project-folder', {
+          defaultValue: 'Failed to choose project folder',
+        })
+      );
+    }
+  };
+
+  const handleResetProjectFolder = () => {
+    if (!activeProjectId) return;
+    projectStore.updateProject(activeProjectId, {
+      workingDirectory: undefined,
+    });
+    clearFileSelection();
+    toast.success(
+      t('chat.project-folder-reset', {
+        defaultValue: 'Project folder reset',
+      })
+    );
   };
 
   return (
@@ -539,13 +602,45 @@ export default function Folder({ data: _data }: { data?: Agent }) {
         >
           <div className="flex items-center justify-between">
             {!isCollapsed && (
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-col">
                 <span className="text-body-base text-primary whitespace-nowrap font-bold">
                   {t('chat.agent-folder')}
                 </span>
+                {workingDirectory && (
+                  <span
+                    className="block max-w-[145px] truncate text-[11px] leading-4 text-text-label"
+                    title={workingDirectory}
+                  >
+                    {workingDirectory}
+                  </span>
+                )}
               </div>
             )}
             <div className="flex items-center">
+              {!isCollapsed && window.electronAPI?.selectProjectFolder && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={handleChooseProjectFolder}
+                  title={t('chat.choose-project-folder', {
+                    defaultValue: 'Choose Project Folder',
+                  })}
+                >
+                  <FolderOpen className="h-5 w-5 text-icon-secondary" />
+                </Button>
+              )}
+              {!isCollapsed && workingDirectory && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={handleResetProjectFolder}
+                  title={t('chat.use-default-project-folder', {
+                    defaultValue: 'Use Default Project Folder',
+                  })}
+                >
+                  <RotateCcw className="h-5 w-5 text-icon-secondary" />
+                </Button>
+              )}
               {!isCollapsed &&
                 window.electronAPI?.getProjectFolderPath &&
                 window.electronAPI?.openInIDE && (

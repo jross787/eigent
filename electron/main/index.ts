@@ -23,6 +23,7 @@ import {
   protocol,
   session,
   shell,
+  type OpenDialogOptions,
 } from 'electron';
 import log from 'electron-log';
 import FormData from 'form-data';
@@ -1904,12 +1905,45 @@ function registerIpcHandlers() {
   // ==================== IDE integration handler ====================
   ipcMain.handle(
     'get-project-folder-path',
-    async (_event, email: string, projectId: string) => {
+    async (
+      _event,
+      email: string,
+      projectId: string,
+      workingDirectory?: string
+    ) => {
       const manager = checkManagerInstance(fileReader, 'FileReader');
-      const result = manager.createProjectStructure(email, projectId);
+      const result = manager.createProjectStructure(
+        email,
+        projectId,
+        workingDirectory
+      );
       return result.path;
     }
   );
+
+  ipcMain.handle('select-project-folder', async () => {
+    try {
+      const options: OpenDialogOptions = {
+        title: 'Choose Project Folder',
+        properties: ['openDirectory', 'createDirectory'],
+      };
+      const result = win
+        ? await dialog.showOpenDialog(win, options)
+        : await dialog.showOpenDialog(options);
+
+      if (result.canceled || result.filePaths.length === 0) {
+        return { success: false, canceled: true };
+      }
+
+      return { success: true, path: result.filePaths[0] };
+    } catch (error: any) {
+      log.error('Failed to choose project folder:', error);
+      return {
+        success: false,
+        error: error.message || 'Failed to choose project folder',
+      };
+    }
+  });
 
   ipcMain.handle(
     'open-in-ide',
@@ -2277,9 +2311,9 @@ function registerIpcHandlers() {
 
   ipcMain.handle(
     'get-project-file-list',
-    async (_, email: string, projectId: string) => {
+    async (_, email: string, projectId: string, workingDirectory?: string) => {
       const manager = checkManagerInstance(fileReader, 'FileReader');
-      return manager.getProjectFileList(email, projectId);
+      return manager.getProjectFileList(email, projectId, workingDirectory);
     }
   );
 

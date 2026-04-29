@@ -172,7 +172,6 @@ export default function ProjectDialog({
               onMouseDown={(e) => e.stopPropagation()}
             >
               <Input
-                disabled={true}
                 value={projectName}
                 onChange={(e) => setProjectName(e.target.value)}
                 onClick={(e) => e.stopPropagation()}

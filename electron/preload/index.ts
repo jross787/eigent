@@ -154,8 +154,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('get-email-folder-path', email),
   restartApp: () => ipcRenderer.invoke('restart-app'),
   readGlobalEnv: (key: string) => ipcRenderer.invoke('read-global-env', key),
-  getProjectFolderPath: (email: string, projectId: string) =>
-    ipcRenderer.invoke('get-project-folder-path', email, projectId),
+  selectProjectFolder: () => ipcRenderer.invoke('select-project-folder'),
+  getProjectFolderPath: (
+    email: string,
+    projectId: string,
+    workingDirectory?: string
+  ) =>
+    ipcRenderer.invoke(
+      'get-project-folder-path',
+      email,
+      projectId,
+      workingDirectory
+    ),
   openInIDE: (folderPath: string, ide: string) =>
     ipcRenderer.invoke('open-in-ide', folderPath, ide),
   setBrowserPort: (port: number, isExternal?: boolean) =>

@@ -929,6 +929,9 @@ const chatStore = (initial?: Partial<ChatStore>) =>
       }
       const browser_port = await window.ipcRenderer.invoke('get-browser-port');
       const cdp_browsers = await window.ipcRenderer.invoke('get-cdp-browsers');
+      const workingDirectory = project_id
+        ? projectStore.getProjectById(project_id)?.workingDirectory
+        : undefined;
 
       // Lock the chatStore reference at the start of SSE session to prevent focus changes
       // during active message processing
@@ -1009,6 +1012,7 @@ const chatStore = (initial?: Partial<ChatStore>) =>
               cdp_browsers: cdp_browsers,
               env_path: envPath,
               search_config: searchConfig,
+              working_directory: workingDirectory,
             })
           : undefined,
 

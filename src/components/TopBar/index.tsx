@@ -17,6 +17,7 @@ import {
   fetchPut,
   proxyFetchDelete,
   proxyFetchGet,
+  proxyFetchPut,
 } from '@/api/http';
 import defaultFolderIcon from '@/assets/Folder.svg';
 import giftWhiteIcon from '@/assets/gift-white.svg';
@@ -28,7 +29,6 @@ import useChatStoreAdapter from '@/hooks/useChatStoreAdapter';
 import { share } from '@/lib/share';
 import { useAuthStore } from '@/store/authStore';
 import { useInstallationUI } from '@/store/installationStore';
-import { usePageTabStore } from '@/store/pageTabStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { ChatTaskStatus } from '@/types/constants';
 import {
@@ -37,6 +37,7 @@ import {
   FileDown,
   House,
   Minus,
+  Pencil,
   Plus,
   Power,
   Settings,
@@ -58,10 +59,11 @@ function HeaderWin() {
   //Get Chatstore for the active project's task
   const { chatStore, projectStore } = useChatStoreAdapter();
   const { toggle } = useSidebarStore();
-  const { chatPanelPosition, setChatPanelPosition } = usePageTabStore();
   const appearance = useAuthStore((state) => state.appearance);
   const [endDialogOpen, setEndDialogOpen] = useState(false);
   const [endProjectLoading, setEndProjectLoading] = useState(false);
+  const [isProjectNameEditing, setIsProjectNameEditing] = useState(false);
+  const [projectNameDraft, setProjectNameDraft] = useState('');
   const { isInstalling, installationState } = useInstallationUI();
   const _isInstallationActive =
     isInstalling || installationState === 'waiting-backend';
@@ -97,13 +99,25 @@ function HeaderWin() {
 
   const summaryTask =
     chatStore?.tasks[chatStore?.activeTaskId as string]?.summaryTask;
+  const activeProjectName = projectStore.activeProjectId
+    ? projectStore.getProjectById(projectStore.activeProjectId)?.name
+    : undefined;
 
   const activeTaskTitle = useMemo(() => {
+    if (activeProjectName?.trim()) {
+      return activeProjectName;
+    }
     if (chatStore?.activeTaskId && summaryTask) {
       return summaryTask.split('|')[0];
     }
     return t('layout.new-project');
-  }, [chatStore?.activeTaskId, summaryTask, t]);
+  }, [activeProjectName, chatStore?.activeTaskId, summaryTask, t]);
+
+  useEffect(() => {
+    if (!isProjectNameEditing) {
+      setProjectNameDraft(activeTaskTitle);
+    }
+  }, [activeTaskTitle, isProjectNameEditing]);
 
   if (!chatStore) {
     return <div>Loading...</div>;
@@ -195,6 +209,40 @@ function HeaderWin() {
     share(taskId);
   };
 
+  const commitProjectName = async () => {
+    const activeProjectId = projectStore.activeProjectId;
+    const trimmedName = projectNameDraft.trim();
+
+    if (!activeProjectId || !trimmedName) {
+      setProjectNameDraft(activeTaskTitle);
+      setIsProjectNameEditing(false);
+      return;
+    }
+
+    projectStore.updateProject(activeProjectId, { name: trimmedName });
+    setIsProjectNameEditing(false);
+
+    if (projectStore.getHistoryId(activeProjectId)) {
+      try {
+        await proxyFetchPut(
+          `/api/v1/chat/project/${activeProjectId}/name?new_name=${encodeURIComponent(trimmedName)}`
+        );
+      } catch (error) {
+        console.error('Failed to persist project name:', error);
+        toast.error(
+          t('layout.failed-to-update-project-name', {
+            defaultValue: 'Failed to update project name',
+          })
+        );
+      }
+    }
+  };
+
+  const cancelProjectNameEdit = () => {
+    setProjectNameDraft(activeTaskTitle);
+    setIsProjectNameEditing(false);
+  };
+
   if (!chatStore) {
     return <div>Loading...</div>;
   }
@@ -268,7 +316,24 @@ function HeaderWin() {
           )}
           {location.pathname !== '/history' && (
             <>
-              {activeTaskTitle === t('layout.new-project') ? (
+              {isProjectNameEditing ? (
+                <input
+                  autoFocus
+                  className="no-drag bg-fill-fill-input h-8 max-w-[300px] rounded-md border border-solid border-border-subtle px-2 text-base font-bold text-text-heading outline-none focus:ring-2 focus:ring-text-link"
+                  value={projectNameDraft}
+                  onChange={(e) => setProjectNameDraft(e.target.value)}
+                  onBlur={commitProjectName}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitProjectName();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelProjectNameEdit();
+                    }
+                  }}
+                />
+              ) : activeTaskTitle === t('layout.new-project') ? (
                 <TooltipSimple
                   content={t('layout.new-project')}
                   side="bottom"
@@ -304,6 +369,27 @@ function HeaderWin() {
                       {activeTaskTitle}
                     </span>
                     <ChevronDown />
+                  </Button>
+                </TooltipSimple>
+              )}
+              {projectStore.activeProjectId && !isProjectNameEditing && (
+                <TooltipSimple
+                  content={t('layout.rename-project', {
+                    defaultValue: 'Rename project',
+                  })}
+                  side="bottom"
+                  align="center"
+                >
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="no-drag rounded-full"
+                    onClick={() => {
+                      setProjectNameDraft(activeTaskTitle);
+                      setIsProjectNameEditing(true);
+                    }}
+                  >
+                    <Pencil className="h-4 w-4" />
                   </Button>
                 </TooltipSimple>
               )}

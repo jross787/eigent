@@ -140,7 +140,17 @@ interface ElectronAPI {
   }>;
   restartApp: () => Promise<void>;
   readGlobalEnv: (key: string) => Promise<{ value: string | null }>;
-  getProjectFolderPath: (email: string, projectId: string) => Promise<string>;
+  selectProjectFolder: () => Promise<{
+    success: boolean;
+    path?: string;
+    canceled?: boolean;
+    error?: string;
+  }>;
+  getProjectFolderPath: (
+    email: string,
+    projectId: string,
+    workingDirectory?: string
+  ) => Promise<string>;
   openInIDE: (
     folderPath: string,
     ide: string

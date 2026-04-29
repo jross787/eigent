@@ -567,6 +567,12 @@ export class FileReader {
     'document_agent',
     'multi_modal_agent',
     'terminal_logs',
+    'node_modules',
+    'dist',
+    'build',
+    'coverage',
+    'venv',
+    '__pycache__',
   ];
 
   private getFilesRecursive(
@@ -809,8 +815,22 @@ export class FileReader {
 
   public createProjectStructure(
     email: string,
-    projectId: string
+    projectId: string,
+    workingDirectory?: string
   ): { success: boolean; path: string } {
+    if (workingDirectory) {
+      const projectPath = path.resolve(workingDirectory);
+      try {
+        if (!fs.existsSync(projectPath)) {
+          fs.mkdirSync(projectPath, { recursive: true });
+        }
+        return { success: true, path: projectPath };
+      } catch (err) {
+        console.error('Use custom project folder failed:', err);
+        return { success: false, path: projectPath };
+      }
+    }
+
     const safeEmail = email
       .split('@')[0]
       .replace(/[\\/*?:"<>|\s]/g, '_')
@@ -1022,7 +1042,31 @@ export class FileReader {
     }
   }
 
-  public getProjectFileList(email: string, projectId: string): FileInfo[] {
+  public getProjectFileList(
+    email: string,
+    projectId: string,
+    workingDirectory?: string
+  ): FileInfo[] {
+    if (workingDirectory) {
+      const projectPath = path.resolve(workingDirectory);
+
+      try {
+        if (!fs.existsSync(projectPath)) {
+          return [];
+        }
+
+        return this.getFilesRecursive(projectPath, projectPath)
+          .map((file) => ({
+            ...file,
+            project_id: projectId,
+          }))
+          .sort((a, b) => a.path.localeCompare(b.path));
+      } catch (err) {
+        console.error('Get custom project file list failed:', err);
+        return [];
+      }
+    }
+
     const safeEmail = email
       .split('@')[0]
       .replace(/[\\/*?:"<>|\s]/g, '_')
