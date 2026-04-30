@@ -16,6 +16,7 @@ import asyncio
 import datetime
 import logging
 import platform
+import time
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,80 @@ from app.utils.telemetry.workforce_metrics import WorkforceMetricsCallback
 from app.utils.workforce import Workforce
 
 logger = logging.getLogger("chat_service")
+
+DECOMPOSE_STREAM_MIN_INTERVAL_SECONDS = 0.2
+DECOMPOSE_STREAM_MIN_CHARS = 512
+
+
+def _extract_stream_chunk_content(chunk) -> str:
+    if hasattr(chunk, "msg") and chunk.msg:
+        return chunk.msg.content or ""
+    return str(chunk)
+
+
+def create_decompose_text_streamer(
+    task_lock: TaskLock,
+    event_loop: asyncio.AbstractEventLoop,
+    project_id: str,
+    task_id: str,
+    stream_state: dict[str, Any],
+):
+    """Create a coalescing callback for token-level decomposition streams."""
+
+    buffer_state: dict[str, Any] = {"pending": "", "last_emit": 0.0}
+
+    def emit(force: bool = False):
+        pending = buffer_state["pending"]
+        if not pending:
+            return None
+
+        now = time.monotonic()
+        should_emit = (
+            force
+            or len(pending) >= DECOMPOSE_STREAM_MIN_CHARS
+            or now - buffer_state["last_emit"]
+            >= DECOMPOSE_STREAM_MIN_INTERVAL_SECONDS
+        )
+        if not should_emit:
+            return None
+
+        buffer_state["pending"] = ""
+        buffer_state["last_emit"] = now
+        return asyncio.run_coroutine_threadsafe(
+            task_lock.put_queue(
+                ActionDecomposeTextData(
+                    data={
+                        "project_id": project_id,
+                        "task_id": task_id,
+                        "content": pending,
+                    }
+                )
+            ),
+            event_loop,
+        )
+
+    def on_stream_text(chunk):
+        try:
+            accumulated_content = _extract_stream_chunk_content(chunk)
+            last_content = stream_state["last_content"]
+
+            if accumulated_content.startswith(last_content):
+                delta_content = accumulated_content[len(last_content) :]
+            else:
+                delta_content = accumulated_content
+
+            stream_state["last_content"] = accumulated_content
+
+            if delta_content:
+                buffer_state["pending"] += delta_content
+                emit()
+        except Exception as e:
+            logger.warning(f"Failed to stream decomposition text: {e}")
+
+    def flush_stream_text():
+        return emit(force=True)
+
+    return on_stream_text, flush_stream_text
 
 
 def format_task_context(
@@ -675,43 +750,15 @@ async def step_solve(options: Chat, request: Request, task_lock: TaskLock):
                             stream_state["seen_ids"].add(t.id)
                         stream_state["subtasks"].extend(fresh_tasks)
 
-                    def on_stream_text(chunk):
-                        try:
-                            accumulated_content = (
-                                chunk.msg.content
-                                if hasattr(chunk, "msg") and chunk.msg
-                                else str(chunk)
-                            )
-                            last_content = stream_state["last_content"]
-
-                            # Calculate delta: new content
-                            # not in the previous chunk
-                            if accumulated_content.startswith(last_content):
-                                delta_content = accumulated_content[
-                                    len(last_content) :
-                                ]
-                            else:
-                                delta_content = accumulated_content
-
-                            stream_state["last_content"] = accumulated_content
-
-                            if delta_content:
-                                asyncio.run_coroutine_threadsafe(
-                                    task_lock.put_queue(
-                                        ActionDecomposeTextData(
-                                            data={
-                                                "project_id": options.project_id,
-                                                "task_id": options.task_id,
-                                                "content": delta_content,
-                                            }
-                                        )
-                                    ),
-                                    event_loop,
-                                )
-                        except Exception as e:
-                            logger.warning(
-                                f"Failed to stream decomposition text: {e}"
-                            )
+                    on_stream_text, flush_stream_text = (
+                        create_decompose_text_streamer(
+                            task_lock,
+                            event_loop,
+                            options.project_id,
+                            options.task_id,
+                            stream_state,
+                        )
+                    )
 
                     async def run_decomposition():
                         nonlocal summary_task_content
@@ -723,6 +770,9 @@ async def step_solve(options: Chat, request: Request, task_lock: TaskLock):
                                 on_stream_batch,
                                 on_stream_text,
                             )
+                            flush_future = flush_stream_text()
+                            if flush_future:
+                                await asyncio.wrap_future(flush_future)
 
                             if stream_state["subtasks"]:
                                 sub_tasks = stream_state["subtasks"]
@@ -1327,46 +1377,15 @@ async def step_solve(options: Chat, request: Request, task_lock: TaskLock):
                                 stream_state["seen_ids"].add(t.id)
                             stream_state["subtasks"].extend(fresh_tasks)
 
-                        def on_stream_text(chunk):
-                            try:
-                                has_msg = hasattr(chunk, "msg") and chunk.msg
-                                accumulated_content = (
-                                    chunk.msg.content
-                                    if has_msg
-                                    else str(chunk)
-                                )
-                                last_content = stream_state["last_content"]
-
-                                if accumulated_content.startswith(
-                                    last_content
-                                ):
-                                    delta_content = accumulated_content[
-                                        len(last_content) :
-                                    ]
-                                else:
-                                    delta_content = accumulated_content
-
-                                stream_state["last_content"] = (
-                                    accumulated_content
-                                )
-
-                                if delta_content:
-                                    asyncio.run_coroutine_threadsafe(
-                                        task_lock.put_queue(
-                                            ActionDecomposeTextData(
-                                                data={
-                                                    "project_id": options.project_id,
-                                                    "task_id": options.task_id,
-                                                    "content": delta_content,
-                                                }
-                                            )
-                                        ),
-                                        event_loop,
-                                    )
-                            except Exception as e:
-                                logger.warning(
-                                    f"Failed to stream decomposition text: {e}"
-                                )
+                        on_stream_text, flush_stream_text = (
+                            create_decompose_text_streamer(
+                                task_lock,
+                                event_loop,
+                                options.project_id,
+                                task_id,
+                                stream_state,
+                            )
+                        )
 
                         wf = workforce
                         new_sub_tasks = await wf.handle_decompose_append_task(
@@ -1376,6 +1395,9 @@ async def step_solve(options: Chat, request: Request, task_lock: TaskLock):
                             on_stream_batch=on_stream_batch,
                             on_stream_text=on_stream_text,
                         )
+                        flush_future = flush_stream_text()
+                        if flush_future:
+                            await asyncio.wrap_future(flush_future)
                         if stream_state["subtasks"]:
                             new_sub_tasks = stream_state["subtasks"]
                         n = len(new_sub_tasks)

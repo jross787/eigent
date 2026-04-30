@@ -384,6 +384,10 @@ const autoConfirmTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 // Track active SSE connections for proper cleanup
 const activeSSEControllers: Record<string, AbortController> = {};
 
+const DEBUG_SSE_MESSAGES = import.meta.env.VITE_DEBUG_SSE === 'true';
+const DECOMPOSE_STREAM_UPDATE_MS = 200;
+const DECOMPOSE_STREAM_MAX_CHARS = 100_000;
+
 const normalizeToolkitMessage = (value: unknown) => {
   if (typeof value === 'string') return value;
   if (value == null) return '';
@@ -974,6 +978,44 @@ const chatStore = (initial?: Partial<ChatStore>) =>
         lockedTaskId = newTaskId;
       };
 
+      const markStreamInterrupted = (reason: string) => {
+        const currentStore = getCurrentChatStore();
+        const currentId = getCurrentTaskId();
+        const task = currentStore.tasks[currentId];
+        if (!task || task.status === ChatTaskStatus.FINISHED) return;
+
+        currentStore.clearStreamingDecomposeText(currentId);
+        currentStore.setIsPending(currentId, false);
+        currentStore.setStatus(currentId, ChatTaskStatus.PAUSE);
+
+        const alreadyReported = task.messages.some(
+          (message) =>
+            message.step === AgentStep.ERROR &&
+            typeof message.content === 'string' &&
+            message.content.includes('Task interrupted')
+        );
+
+        if (!alreadyReported) {
+          currentStore.addMessages(currentId, {
+            id: generateUniqueId(),
+            role: 'agent',
+            step: AgentStep.ERROR,
+            content: `**Task interrupted**: ${reason}`,
+          });
+        }
+
+        updateTriggerExecutionStatus(
+          currentStore,
+          project_id,
+          currentId,
+          ExecutionStatus.Failed,
+          currentStore.tasks[currentId]?.tokens || 0,
+          reason
+        );
+      };
+
+      let connectionErrorCount = 0;
+
       const ssePromise = fetchEventSource(api, {
         method: !type ? 'POST' : 'GET',
         openWhenHidden: true,
@@ -1037,6 +1079,7 @@ const chatStore = (initial?: Partial<ChatStore>) =>
             });
             return;
           }
+          connectionErrorCount = 0;
 
           // Check if this task has been stopped before processing any message
           // But allow messages that switch to new tasks (like confirmed events)
@@ -1076,7 +1119,15 @@ const chatStore = (initial?: Partial<ChatStore>) =>
             return;
           }
 
-          console.log('agentMessages', agentMessages);
+          if (
+            DEBUG_SSE_MESSAGES &&
+            agentMessages.step !== AgentStep.DECOMPOSE_TEXT
+          ) {
+            console.log('agentMessages', {
+              step: agentMessages.step,
+              data: agentMessages.data,
+            });
+          }
           const agentNameMap = {
             developer_agent: 'Developer Agent',
             browser_agent: 'Browser Agent',
@@ -1270,7 +1321,7 @@ const chatStore = (initial?: Partial<ChatStore>) =>
           // if (tasks[currentTaskId].status === ChatTaskStatus.FINISHED) return
           if (agentMessages.step === AgentStep.DECOMPOSE_TEXT) {
             const { content } = agentMessages.data;
-            const text = content;
+            const text = String(content ?? '');
             const currentId = getCurrentTaskId();
 
             // Log TTFT (Time to First Token) on first decompose_text event
@@ -1303,10 +1354,16 @@ const chatStore = (initial?: Partial<ChatStore>) =>
               updatedContent = currentContent + newContent;
             }
 
+            if (updatedContent.length > DECOMPOSE_STREAM_MAX_CHARS) {
+              updatedContent = updatedContent.slice(
+                updatedContent.length - DECOMPOSE_STREAM_MAX_CHARS
+              );
+            }
+
             // Store in buffer immediately
             streamingDecomposeTextBuffer[currentId] = updatedContent;
 
-            // Throttle store updates to every 50ms for smoother streaming display
+            // Throttle store updates so token-level streaming cannot flood React.
             if (!streamingDecomposeTextTimers[currentId]) {
               streamingDecomposeTextTimers[currentId] = setTimeout(() => {
                 const bufferedText = streamingDecomposeTextBuffer[currentId];
@@ -1314,7 +1371,7 @@ const chatStore = (initial?: Partial<ChatStore>) =>
                   setStreamingDecomposeText(currentId, bufferedText);
                 }
                 delete streamingDecomposeTextTimers[currentId];
-              }, 16);
+              }, DECOMPOSE_STREAM_UPDATE_MS);
             }
             return;
           }
@@ -2668,6 +2725,7 @@ const chatStore = (initial?: Partial<ChatStore>) =>
         },
         async onopen(respond) {
           console.log('open', respond);
+          connectionErrorCount = 0;
           const { setAttaches, activeTaskId } = get();
           setAttaches(activeTaskId as string, []);
           return;
@@ -2707,6 +2765,23 @@ const chatStore = (initial?: Partial<ChatStore>) =>
             err?.message?.includes('ERR_NETWORK_CHANGED') ||
             err?.message?.includes('ERR_INTERNET_DISCONNECTED');
           if (isConnectionError) {
+            connectionErrorCount += 1;
+            if (connectionErrorCount > 3) {
+              const reason =
+                'The task stream lost its backend connection before completion.';
+              markStreamInterrupted(reason);
+              try {
+                if (activeSSEControllers[newTaskId]) {
+                  delete activeSSEControllers[newTaskId];
+                }
+              } catch (cleanupError) {
+                console.warn(
+                  'Error cleaning up AbortController after repeated connection errors:',
+                  cleanupError
+                );
+              }
+              throw err;
+            }
             console.warn(
               '[fetchEventSource] Connection error detected, will retry automatically...'
             );
@@ -2749,6 +2824,9 @@ const chatStore = (initial?: Partial<ChatStore>) =>
         // Server closes connection
         onclose() {
           console.log('SSE connection closed');
+          markStreamInterrupted(
+            'The task stream closed before Eigent sent a completion event.'
+          );
           // Abort to resolve fetchEventSource promise (for replay/load - allows awaiting completion)
           try {
             abortController.abort();
